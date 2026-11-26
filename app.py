@@ -1,6 +1,6 @@
 # ==========================================
 # TradersCircle Options Calculator
-# VERSION: 1.8.12 (Cancel Snaps Boxes Back)
+# VERSION: 1.8.14 (XJO Wing Vol Fix)
 # ==========================================
 
 import streamlit as st
@@ -23,7 +23,7 @@ import time as _time   # (the name `time` is already taken by datetime.time)
 
 # Single source of truth for the on-screen version label.
 # (Also update the VERSION line in the header comment at the top of this file.)
-APP_VERSION = "1.8.12"
+APP_VERSION = "1.8.14"
 
 # --- 1. CONFIGURATION & THEME ---
 st.set_page_config(layout="wide", page_title="TradersCircle Options")
@@ -409,7 +409,9 @@ def derive_xjo_vols_from_settlement(df, fwd_levels, db_date, r_pct):
     """The file quotes vol in whole percent (about +/-3 index points of price error). Each XJO contract's Settlement price carries
     far more precision, so work the vol back out of it (Black-76, the sheet's forward at settlement, time from settlement to expiry).
     Only out-of-the-money contracts are used (calls at/above the forward, puts below it): in-the-money settlements break put-call parity.
-    That vol is then applied to both the call and the put at that strike. Anything that cannot be derived keeps the file's vol."""
+    That vol is then applied to both the call and the put at that strike. Where no vol can be derived (the out-of-the-money settlement is under 1 point,
+    which happens on the far wings of short-dated expiries) the out-of-the-money contract's file vol is used for BOTH sides: the file's vol on the
+    in-the-money side is unreliable there (for example 22% on a put whose call at the same strike is 13%)."""
     try:
         if 'Settlement' not in df.columns or not fwd_levels: return df
         settle_day = pd.to_datetime(db_date) - pd.Timedelta(days=3 if pd.to_datetime(db_date).weekday() == 0 else 1)  # file = previous business day's close
@@ -431,8 +433,16 @@ def derive_xjo_vols_from_settlement(df, fwd_levels, db_date, r_pct):
             v = _b76_implied_vol(F, K, T, px, kind, r)
             if v is None or abs(v * 100 - row['VolFile']) > 3.0: continue   # sanity check against the file's own vol
             surface[(exp_key, K)] = v * 100
-        if surface:
-            new_vols = [surface.get((row_exp.strftime("%Y-%m-%d"), row_k), v0) if t == 'XJO' else v0
+        # strikes with no derived vol: both sides take the out-of-the-money contract's file vol
+        shared = {}
+        for idx, row in xjo.iterrows():
+            exp_key = row['Expiry'].strftime("%Y-%m-%d"); K = row['Strike']
+            F = fwd_levels.get(exp_key)
+            if F is None or (exp_key, K) in surface or (exp_key, K) in shared: continue
+            if (row['Type'] == 'Call' and K >= F) or (row['Type'] == 'Put' and K < F):
+                shared[(exp_key, K)] = row['VolFile']
+        if surface or shared:
+            new_vols = [surface.get((row_exp.strftime("%Y-%m-%d"), row_k), shared.get((row_exp.strftime("%Y-%m-%d"), row_k), v0)) if t == 'XJO' else v0
                         for row_exp, row_k, t, v0 in zip(df['Expiry'], df['Strike'], df['Ticker'], df['Vol'])]
             df['Vol'] = new_vols
         return df
@@ -829,9 +839,14 @@ def fetch_data(t):
         # v1.8.8: flag a spot that looks like yesterday's close / a pre-open quote (Yahoo lags the ASX open)
         try:
             _now_q = get_sydney_time()
-            _pc = float(info.get('regularMarketPreviousClose', info.get('previousClose', 0.0)) or 0.0)
-            # only flag when the spot IS the previous close (a quote-timestamp test caused false alarms in v1.8.8/1.8.9)
-            _stale = bool(_pc > 0 and math.isclose(spot, _pc, rel_tol=1e-9))
+            # Stale = the spot is a previous close, judged three ways. Before the first trade of the day Yahoo still reports yesterday's close as the
+            # current price while its previous-close field has already stepped back a day, so equality alone misses it; the quote's DATE catches that case.
+            # (Only the date is used, not the time of day: a delayed but genuine opening price is not flagged.)
+            _pcs = [float(info.get(k, 0.0) or 0.0) for k in ('regularMarketPreviousClose', 'previousClose')]
+            _qt = info.get('regularMarketTime')
+            _qdate = (datetime.fromtimestamp(_qt, pytz.timezone('Australia/Sydney')).date()
+                      if isinstance(_qt, (int, float)) and _qt > 0 else None)
+            _stale = bool(any(p > 0 and math.isclose(spot, p, rel_tol=1e-9) for p in _pcs) or (_qdate is not None and _qdate < _now_q.date()))
             if 'spot_quality' not in st.session_state: st.session_state.spot_quality = {}
             st.session_state.spot_quality[clean] = {'stale': _stale, 'ts': _now_q}
         except Exception: pass
