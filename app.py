@@ -1,6 +1,6 @@
 # ==========================================
 # TradersCircle Options Calculator
-# VERSION: 1.8.14 (XJO Wing Vol Fix)
+# VERSION: 1.8.15 (Automatic New-Data Check)
 # ==========================================
 
 import streamlit as st
@@ -23,7 +23,7 @@ import time as _time   # (the name `time` is already taken by datetime.time)
 
 # Single source of truth for the on-screen version label.
 # (Also update the VERSION line in the header comment at the top of this file.)
-APP_VERSION = "1.8.14"
+APP_VERSION = "1.8.15"
 
 # --- 1. CONFIGURATION & THEME ---
 st.set_page_config(layout="wide", page_title="TradersCircle Options")
@@ -523,7 +523,20 @@ def derive_equity_vols_from_settlement(df, db_date, r_pct):
     except Exception:
         return df
 
+def _remote_data_signature(opts_url, fwd_url, cb):
+    """A cheap fingerprint of the two data files on GitHub (ETag + size from a HEAD request, no download). None if it cannot be read."""
+    try:
+        sig = []
+        for u in (opts_url, fwd_url):
+            r = requests.head(f"{u}?cb={cb}", timeout=8, allow_redirects=True)
+            if r.status_code != 200: return None
+            sig.append((r.headers.get('ETag', ''), r.headers.get('Content-Length', '')))
+        return tuple(sig)
+    except Exception:
+        return None
+
 def load_databases(opts_url, fwd_url, cb="default"):
+    _sig = _remote_data_signature(opts_url, fwd_url, cb)   # taken from the same URL variant as the download below, before it
     try:
         live_fwd_url = f"{fwd_url}?cb={cb}"
         live_opts_url = f"{opts_url}?cb={cb}"
@@ -640,6 +653,7 @@ def load_databases(opts_url, fwd_url, cb="default"):
         df = df.dropna(subset=['Code', 'Ticker', 'Strike', 'Expiry'])
         df = derive_xjo_vols_from_settlement(df, fwd_levels, db_date, global_rba_rate)
         df = derive_equity_vols_from_settlement(df, db_date, global_rba_rate)
+        st.session_state.data_sig, st.session_state.data_sig_checked, st.session_state.data_reload_note = _sig, _time.time(), None
         return df, f"success|{len(df)} Codes Loaded", spreads_dict, db_date
     except Exception as e:
         return pd.DataFrame(), f"error|Pipeline failed: {str(e)[:50]}", {}, "Error"
@@ -654,6 +668,38 @@ if st.session_state.ref_data is None:
         if d_date != "Unknown":
             st.session_state.is_monday_data = (pd.to_datetime(d_date).weekday() == 0)
     except: pass
+
+# --- v1.8.15: AUTOMATIC NEW-DATA CHECK ---
+# An open session used to keep the files it loaded when it opened. Every 5 minutes (a HEAD request, no download) the app now checks whether the
+# data files on GitHub have changed and, if so, loads them. It never interrupts an unanswered strike/expiry prompt.
+DATA_WATCH_SECS = 300
+
+def _data_watch_tick():
+    if st.session_state.get('pending_leg_edit') is not None: return
+    if _time.time() - st.session_state.get('data_sig_checked', 0.0) < DATA_WATCH_SECS - 5: return   # also runs on every normal rerun, so throttle by the clock
+    st.session_state.data_sig_checked = _time.time()
+    new = _remote_data_signature(OPTIONS_SHEET_URL, FWD_CURVE_URL, uuid.uuid4().hex[:8])
+    if new is None: return
+    old = st.session_state.get('data_sig')
+    if old is None: st.session_state.data_sig = new; return
+    if new != old:
+        st.session_state.data_reload_due = True
+        st.rerun()
+
+if st.session_state.get('data_reload_due'):
+    st.session_state.data_reload_due = False
+    _d, _m, _sp, _dd = load_databases(OPTIONS_SHEET_URL, FWD_CURVE_URL, uuid.uuid4().hex[:8])
+    if _d is not None and not _d.empty and str(_m).startswith('success'):
+        st.session_state.ref_data, st.session_state.sheet_msg, st.session_state.fwd_spreads, st.session_state.data_date = _d, _m, _sp, _dd
+        try:
+            if _dd != "Unknown": st.session_state.is_monday_data = (pd.to_datetime(_dd).weekday() == 0)
+        except: pass
+        st.session_state.data_reload_note = (f"New options data was loaded automatically at {get_sydney_time():%H:%M} (Data: {_dd}). "
+                                             "Saved strategies in the Portfolio Tracker keep their current prices until you press Refresh All Prices.")
+        st.toast(f"New options data loaded ({_dd})")
+    # if the load failed, the old data stays and the next check (5 minutes) tries again
+
+st.fragment(run_every=DATA_WATCH_SECS)(_data_watch_tick)()
 
 # --- 4. MATH ENGINE ---
 def norm_cdf(x): return 0.5 * (1 + math.erf(x / math.sqrt(2)))
@@ -1221,6 +1267,7 @@ if isinstance(st.session_state.sheet_msg, str) and st.session_state.sheet_msg.st
 
 if spot_needs_refresh(): auto_refresh_spot()
 render_stale_spot_notice()
+if st.session_state.get('data_reload_note'): st.info(st.session_state.data_reload_note)
 if in_open_window() and st.session_state.get('options_loaded') and not st.session_state.get('manual_spot'):
     def _auto_refresh_tick():
         if spot_needs_refresh(): st.rerun()
@@ -1262,12 +1309,14 @@ if current_view == "🧮 Strategy Builder":
                 if _keep_uid: st.query_params["uid"] = _keep_uid
                 saved_db, saved_fwd, saved_date = st.session_state.get('ref_data'), st.session_state.get('fwd_spreads'), st.session_state.get('data_date')
                 saved_monday = st.session_state.get('is_monday_data', False)
+                saved_sig = st.session_state.get('data_sig')
                 saved_divs = st.session_state.get('div_by_ticker', {})
                 saved_port, saved_refresh, saved_hash = st.session_state.get('portfolio'), st.session_state.get('portfolio_last_refresh'), st.session_state.get('last_upload_hash')
                 saved_wp = {k: st.session_state.get(k) for k in ('wp_load_failed', 'wp_load_error', 'wp_last_try', 'wp_status', 'trigger_db_save')}
                 st.session_state.clear() 
                 st.session_state.ref_data, st.session_state.fwd_spreads, st.session_state.data_date = saved_db, saved_fwd, saved_date
                 st.session_state.is_monday_data = saved_monday
+                st.session_state.data_sig = saved_sig
                 st.session_state.div_by_ticker = saved_divs
                 st.session_state.portfolio, st.session_state.portfolio_last_refresh, st.session_state.last_upload_hash = saved_port, saved_refresh, saved_hash
                 for _k, _v in saved_wp.items():
