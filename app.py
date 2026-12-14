@@ -1,6 +1,6 @@
 # ==========================================
 # TradersCircle Options Calculator
-# VERSION: 1.8.15 (Automatic New-Data Check)
+# VERSION: 1.8.16 (Dropdowns Open At Current Value)
 # ==========================================
 
 import streamlit as st
@@ -23,10 +23,36 @@ import time as _time   # (the name `time` is already taken by datetime.time)
 
 # Single source of truth for the on-screen version label.
 # (Also update the VERSION line in the header comment at the top of this file.)
-APP_VERSION = "1.8.15"
+APP_VERSION = "1.8.16"
 
 # --- 1. CONFIGURATION & THEME ---
 st.set_page_config(layout="wide", page_title="TradersCircle Options")
+
+# v1.8.16: dropdown lists (strike, expiry, ...) open scrolled to the value already selected, instead of at the top of a long list.
+# Streamlit has no setting for this, so a tiny script watches for a dropdown opening and scrolls its selected row to the middle.
+import streamlit.components.v1 as _components
+_components.html("""<script>
+(function () {
+  try {
+    var win = window.parent, doc = win.document;
+    if (win.__tcDropdownScroll) return;
+    win.__tcDropdownScroll = true;
+    function centre(list) {
+      var sel = list.querySelector('[aria-selected="true"]');
+      if (!sel) return;
+      var lr = list.getBoundingClientRect(), sr = sel.getBoundingClientRect();
+      list.scrollTop += (sr.top - lr.top) - (list.clientHeight / 2) + (sr.height / 2);
+    }
+    new win.MutationObserver(function (muts) {
+      muts.forEach(function (m) { m.addedNodes.forEach(function (n) {
+        if (n.nodeType !== 1) return;
+        var lists = n.matches && n.matches('[role="listbox"]') ? [n] : Array.from(n.querySelectorAll ? n.querySelectorAll('[role="listbox"]') : []);
+        lists.forEach(function (l) { win.requestAnimationFrame(function () { centre(l); win.setTimeout(function () { centre(l); }, 60); }); });
+      }); });
+    }).observe(doc.body, { childList: true, subtree: true });
+  } catch (e) { /* if the page blocks this, dropdowns simply open at the top as before */ }
+})();
+</script>""", height=0)
 
 # REPLACE THIS WITH YOUR WORDPRESS DOMAIN:
 WP_PORTFOLIO_API_URL = "https://portal.traderscircle.com.au/wp-json/tc-options/v1/portfolio"
