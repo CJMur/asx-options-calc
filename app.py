@@ -1,6 +1,6 @@
 # ==========================================
 # TradersCircle Options Calculator
-# VERSION: 1.8.16 (Dropdowns Open At Current Value)
+# VERSION: 1.8.17 (Builder Vol Follows Expiry/Strike)
 # ==========================================
 
 import streamlit as st
@@ -23,7 +23,7 @@ import time as _time   # (the name `time` is already taken by datetime.time)
 
 # Single source of truth for the on-screen version label.
 # (Also update the VERSION line in the header comment at the top of this file.)
-APP_VERSION = "1.8.16"
+APP_VERSION = "1.8.17"
 
 # --- 1. CONFIGURATION & THEME ---
 st.set_page_config(layout="wide", page_title="TradersCircle Options")
@@ -1103,6 +1103,11 @@ def _pkey(prefix, strat_id, leg_id):
     rev = st.session_state.get('leg_widget_rev', {}).get(leg_id, 0)
     return f"{prefix}{strat_id}_{leg_id}_{rev}" if rev else f"{prefix}{strat_id}_{leg_id}"
 
+def _bkey(prefix, leg_id):
+    """Widget key for a Strategy Builder leg's box (same revision idea as _pkey)."""
+    rev = st.session_state.get('leg_widget_rev', {}).get(leg_id, 0)
+    return f"{prefix}{leg_id}_{rev}" if rev else f"{prefix}{leg_id}"
+
 def _bump_leg_widgets(leg_id):
     revs = dict(st.session_state.get('leg_widget_rev', {}))
     revs[leg_id] = revs.get(leg_id, 0) + 1
@@ -1580,7 +1585,7 @@ if current_view == "🧮 Strategy Builder":
                 valid_exps = sorted(subset_st['Expiry'].dropna().unique()) if not subset_st.empty else []
                 exp_strs = [d.strftime("%Y-%m-%d") for d in valid_exps] or [leg['ExpDateStr']]
                 exp_idx = exp_strs.index(leg['ExpDateStr']) if leg['ExpDateStr'] in exp_strs else 0
-                new_exp = st.selectbox("Expiry", options=exp_strs, index=exp_idx, key=f"sb_exp_{leg['id']}", label_visibility="collapsed", format_func=format_date_ui)
+                new_exp = st.selectbox("Expiry", options=exp_strs, index=exp_idx, key=_bkey("sb_exp_", leg['id']), label_visibility="collapsed", format_func=format_date_ui)
                 
                 if new_exp != leg['ExpDateStr']:
                     st.session_state.legs[i]['ExpDateStr'] = new_exp
@@ -1598,6 +1603,7 @@ if current_view == "🧮 Strategy Builder":
                             rem_days = (datetime.strptime(new_exp, "%Y-%m-%d").replace(hour=16, minute=0) - st.session_state.get('fetch_time', get_sydney_time())).total_seconds() / 86400.0
                             new_entry, _ = calculate_price_and_delta(st.session_state.ticker, st.session_state.legs[i]['Style'], leg['Type'], st.session_state.spot_price, closest, rem_days, st.session_state.legs[i]['Vol'], new_exp)
                             st.session_state.legs[i]['Entry'] = new_entry
+                    _bump_leg_widgets(leg['id'])   # strike and vol boxes must show the new contract's data, not the values the browser still holds
                     builder_needs_rerun = True
             
             with c[5]: 
@@ -1608,7 +1614,7 @@ if current_view == "🧮 Strategy Builder":
                 
                 available_strikes = sorted(subset_st['Strike'].unique().tolist()) if not subset_st.empty else [float(leg['Strike'])]
                 current_idx = available_strikes.index(float(leg['Strike'])) if float(leg['Strike']) in available_strikes else 0
-                new_strike = st.selectbox("Strike", options=available_strikes, index=current_idx, key=f"stk_{leg['id']}", label_visibility="collapsed", format_func=lambda x: f"{x:.2f}")
+                new_strike = st.selectbox("Strike", options=available_strikes, index=current_idx, key=_bkey("stk_", leg['id']), label_visibility="collapsed", format_func=lambda x: f"{x:.2f}")
                 
                 if new_strike != float(leg['Strike']):
                     st.session_state.legs[i]['Strike'] = new_strike
@@ -1623,10 +1629,11 @@ if current_view == "🧮 Strategy Builder":
                             st.session_state.legs[i]['MarginUnit'] = float(match.iloc[0]['UnitMargin'])
                             matched_theo, _ = calculate_price_and_delta(st.session_state.ticker, new_style, leg['Type'], st.session_state.spot_price, new_strike, precise_days_diff, new_vol, leg['ExpDateStr'])
                             st.session_state.legs[i]['Entry'] = matched_theo
+                    _bump_leg_widgets(leg['id'])
                     builder_needs_rerun = True
                     
             with c[6]: 
-                new_vol_input = st.number_input("Vol", value=float(leg['Vol']), step=0.5, format="%.2f", key=f"vol_{leg['id']}", label_visibility="collapsed")
+                new_vol_input = st.number_input("Vol", value=float(leg['Vol']), step=0.5, format="%.2f", key=_bkey("vol_", leg['id']), label_visibility="collapsed")
                 if new_vol_input != leg['Vol']:
                     st.session_state.legs[i]['Vol'] = new_vol_input
                     calibrated_theo, _ = calculate_price_and_delta(st.session_state.ticker, leg['Style'], leg['Type'], st.session_state.spot_price, leg['Strike'], precise_days_diff, new_vol_input, leg['ExpDateStr'])
